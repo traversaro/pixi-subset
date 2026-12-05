@@ -40,8 +40,9 @@ records remain untouched for native Pixi to consume. PyPI edges come from native
 marker/extras-aware tree JSON; a selected PyPI package also requires the locked
 Python interpreter and its Conda dependency closure.
 
-List shows the selected packages and their dependency closure, whether or not
-they are installed. Entries come from native `list --json --no-install`, i.e.
+List and tree install and verify the selection first, as native list/tree
+update the environment, unless --no-install/--as-is/PIXI_NO_INSTALL is given.
+List shows the selected packages and their dependency closure. Entries come from native `list --json --no-install`, i.e.
 locked metadata, filtered to the closure computed from the lock; `--explicit`
 keeps only selected packages. Inventory outside the selection is not listed.
 Text is tab-separated, not Pixi's aligned/colorized table. Native field names

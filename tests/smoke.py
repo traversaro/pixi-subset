@@ -27,9 +27,10 @@ with workspace() as graph:
     call('exclude', '--all')
     call('include', 'planner')
     assert installed(graph.root) == []
-    # list shows the selection and its dependencies before anything is installed.
-    assert {p['name'] for p in json.loads(call('list', '--json').stdout)} == {'math', 'planner'}
-    assert [p['name'] for p in json.loads(call('list', '--json', '--explicit').stdout)] == ['planner']
+    # With --no-install, list shows the selection and its dependencies without installing.
+    assert {p['name'] for p in json.loads(call('list', '--json', '--no-install').stdout)} == {'math', 'planner'}
+    assert [p['name'] for p in json.loads(call('list', '--json', '--no-install', '--explicit').stdout)] == ['planner']
+    assert installed(graph.root) == []
     call('install', '--definitely-not-a-pixi-option', expected=2)
     call('run', '--definitely-not-a-pixi-option', 'echo', 'unused', expected=2)
     assert installed(graph.root) == [], 'invalid native arguments installed packages'
@@ -96,7 +97,7 @@ with workspace() as graph:
         assert 'absent from the lock' in blocked.stderr
         assert installed(graph.root) == before
     # Inventory outside the selected closure is not listed.
-    assert {p['name'] for p in json.loads(call('list', '--json').stdout)} == {'math', 'planner'}
+    assert {p['name'] for p in json.loads(call('list', '--json', '--no-install').stdout)} == {'math', 'planner'}
 
 with workspace() as graph:
     # Prefix inspection must not import Python modules or execute .pth files.
@@ -105,12 +106,18 @@ with workspace() as graph:
     dist.mkdir(parents=True)
     (dist / 'METADATA').write_text('Name: Extra_Pkg\nVersion: 1.0\n')
     (site / 'poison.pth').write_text('raise RuntimeError("never execute")')
-    listed = {p['name'] for p in json.loads(call('list', '--json').stdout)}
+    listed = {p['name'] for p in json.loads(call('list', '--json', '--no-install').stdout)}
     assert 'extra-pkg' not in listed and 'planner' in listed
     call('exclude', '--all'); call('include', 'planner')
     blocked = call('install', expected=1)
     assert 'Python distributions absent from' in blocked.stderr
     assert (dist / 'METADATA').is_file()
+
+with workspace() as graph:
+    # Like native list/tree, subset list/tree first install the selection.
+    call('exclude', '--all'); call('include', 'planner')
+    assert {p['name'] for p in json.loads(call('list', '--json').stdout)} == {'math', 'planner'}
+    assert installed(graph.root) == ['math', 'planner']
 
 with workspace() as graph:
     # Real Pixi must accept workspace defaults in the manifest's [tool] table.
@@ -123,14 +130,14 @@ with workspace() as graph:
 with workspace() as graph:
     source_graph(graph)
     call('exclude', '--all'); call('include', 'planner')
-    tree = json.loads(call('tree', '--json').stdout)
+    tree = json.loads(call('tree', '--json', '--no-install').stdout)
     assert tree[0]['name'] == 'planner'
     assert tree[0]['dependencies'][0]['name'] == 'math'
 
 with workspace() as graph:
     pypi_graph(graph)
     call('exclude', '--all'); call('include', 'demo')
-    tree = json.loads(call('tree', '--json').stdout)
+    tree = json.loads(call('tree', '--json', '--no-install').stdout)
     assert tree[0]['name'] == 'demo'
     assert {node['name'] for node in tree[0]['dependencies']} == {'active'}
 

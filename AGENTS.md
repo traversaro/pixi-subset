@@ -49,8 +49,8 @@ behavior, limitations, architecture, maintenance) belongs here or in docs/.
 | `install [--prune]` | Delegate selective installation and verify its result. |
 | `run <COMMAND>...` | Prepare reached environments, verify, then run with native installation disabled. |
 | `shell` / `shell-hook` | Prepare and verify the subset, then delegate activation. |
-| `list [OPTIONS] [REGEX]` | List the selected packages and their dependencies from the lockfile, installed or not (`--explicit`: selected packages only). |
-| `tree [OPTIONS] [REGEX]` | Display the selected dependency graph, including inverted/JSON views. |
+| `list [OPTIONS] [REGEX]` | Install/verify the selection like native list does, then list the selected packages and their dependencies (`--explicit`: selected packages only). |
+| `tree [OPTIONS] [REGEX]` | Install/verify like native tree, then display the selected dependency graph, including inverted/JSON views. |
 | `doctor [--json]` | Explain available native controls and remaining limitations. |
 
 - Selection commands do not install packages, solve dependencies or modify the
@@ -74,10 +74,15 @@ behavior, limitations, architecture, maintenance) belongs here or in docs/.
   explicit `--locked` / PIXI_LOCKED remain native.
 - Boolean environment flags (PIXI_NO_INSTALL, PIXI_FROZEN, PIXI_LOCKED) follow
   clap's falsey parsing: anything except empty/0/n/no/f/false/off enables them.
+- `list` and `tree` mirror native installation behavior: like `pixi list` and
+  `pixi tree`, they first bring the environment up to date (here: install and
+  verify the selected closure via `operations::prepare`) unless `--no-install`,
+  `--as-is` or PIXI_NO_INSTALL disables it. Keep this in step with native Pixi.
 - `list` shows the selected closure, not the prefix: entries come from native
-  `list --json --no-install` (locked metadata) filtered to the closure, so it
-  works before installation and never shows inventory outside the selection.
-  `is_explicit` means "selected". Output is tab-separated or JSON.
+  `list --json --no-install` (locked metadata) filtered to the closure, so with
+  `--no-install` it works before installation, and it never shows inventory
+  outside the selection. `is_explicit` means "selected". Output is
+  tab-separated or JSON.
 
 Example invocations that must keep working:
 

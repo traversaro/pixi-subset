@@ -120,6 +120,21 @@ fn main() -> miette::Result<()> {
     let state = State::load(&directory.join("subset.toml"))?;
     let defaults = state::workspace_defaults(workspace.manifest_path()?)?;
     drop(guard);
+    // Like native list/tree, first bring the (subset) environment up to date
+    // unless installation is disabled.
+    let views_install = ["list", "tree"].contains(&invocation.verb.as_str())
+        && !(scan.has("no-install") || scan.has("as-is") || env_flag("PIXI_NO_INSTALL"));
+    if views_install {
+        operations::prepare(
+            &invocation,
+            &scan,
+            &native,
+            &workspace,
+            &state,
+            &defaults,
+            &Selection::from([name.clone()]),
+        )?;
+    }
     if invocation.verb == "list" {
         operations::validate_locked(&invocation, &scan, &workspace, &name)?;
         let (graph, roots) = operations::selected(
