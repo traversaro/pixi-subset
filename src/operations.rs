@@ -336,54 +336,6 @@ pub fn materialize(
             pixi::exit_status(output.status);
         }
     }
-    let mut name = environment_name(scan);
-    let environments = if invocation.verb == "install" && scan.has("all") {
-        workspace
-            .environments_info
-            .iter()
-            .filter(|e| scan.has("platform") || e.selected_platform.is_some())
-            .map(|e| e.name.clone())
-            .collect()
-    } else if invocation.verb == "install" && scan.has("environment") {
-        scan.values("environment").into_iter().collect()
-    } else if invocation.verb == "run" {
-        task_environments(invocation, scan, workspace, &mut name)?
-    } else {
-        Selection::from([name.clone()])
-    };
-    prepare(
-        invocation,
-        scan,
-        native,
-        workspace,
-        state,
-        defaults,
-        &environments,
-    )?;
-    if invocation.verb == "install" {
-        return Ok(());
-    }
-    let mut args = vec!["--no-install".into()];
-    lock_policy(scan, &mut args);
-    // Keep an inferred task environment stable between planning and execution.
-    if !scan.has("environment") {
-        args.extend(["--environment".into(), name.into()]);
-    }
-    args.extend(scan.args.iter().cloned());
-    pixi::run(pixi::child(&invocation.pixi, &invocation.verb, &args))
-}
-
-/// Install and verify the selected closure of each environment, as native
-/// Pixi does before install/run/shell/list/tree unless installation is disabled.
-pub fn prepare(
-    invocation: &Invocation,
-    scan: &Scan,
-    native: &NativeHelp,
-    workspace: &Workspace,
-    state: &State,
-    defaults: &State,
-    environments: &Selection,
-) -> miette::Result<()> {
     let fetched;
     let install_help = if invocation.verb == "install" {
         native
@@ -399,6 +351,21 @@ pub fn prepare(
             "subset --prune requires a native install --prune option; Pixi 0.86 --only retains other locked packages and cannot perform exact pruning. No installation was attempted"
         );
     }
+    let mut name = environment_name(scan);
+    let environments = if invocation.verb == "install" && scan.has("all") {
+        workspace
+            .environments_info
+            .iter()
+            .filter(|e| scan.has("platform") || e.selected_platform.is_some())
+            .map(|e| e.name.clone())
+            .collect()
+    } else if invocation.verb == "install" && scan.has("environment") {
+        scan.values("environment").into_iter().collect()
+    } else if invocation.verb == "run" {
+        task_environments(invocation, scan, workspace, &mut name)?
+    } else {
+        Selection::from([name.clone()])
+    };
     // Preflight every reached environment before modifying any prefix.
     let plans: Vec<_> = environments
         .iter()
@@ -429,7 +396,17 @@ pub fn prepare(
             }
         }
     }
-    Ok(())
+    if invocation.verb == "install" {
+        return Ok(());
+    }
+    let mut args = vec!["--no-install".into()];
+    lock_policy(scan, &mut args);
+    // Keep an inferred task environment stable between planning and execution.
+    if !scan.has("environment") {
+        args.extend(["--environment".into(), name.into()]);
+    }
+    args.extend(scan.args.iter().cloned());
+    pixi::run(pixi::child(&invocation.pixi, &invocation.verb, &args))
 }
 
 /// Delegate one environment's selective installation to native Pixi.
