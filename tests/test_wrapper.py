@@ -153,12 +153,30 @@ class WrapperTests(unittest.TestCase):
         self.call('exclude', '--all')
         self.call('include', 'planner')
         self.assertEqual(json.loads(self.call('show', '--json').stdout), ['planner'])
+        self.assertIn('differs from the workspace default', self.call('show').stderr)
         self.call('include', 'typo', expected=1)
         self.call('include', '--all')
         self.assertEqual(json.loads(self.call('show', '--json').stdout), ['perception', 'planner', 'py-pkg'])
-        (self.root / 'pixi-subset.toml').write_text('version = 1\n[environments.default]\npackages = ["planner"]\n')
+        self.assertIn('not selected, ignored: typo', self.call('exclude', 'typo').stderr)
+        (self.root / 'pixi.toml').write_text('[workspace]\n[tool.pixi-subset]\ndefault = ["planner"]\n')
         self.call('reset')
         self.assertEqual(json.loads(self.call('show', '--json').stdout), ['planner'])
+        self.assertNotIn('differs', self.call('show').stderr)
+        (self.root / 'pixi-subset.toml').write_text('version = 1\n')
+        self.assertIn('[tool.pixi-subset]', self.call('show', expected=1).stderr)
+
+    def test_environment_flags_accept_clap_true_spellings(self):
+        self.env['FAKE_PIXI_CAPABILITIES'] = '0'
+        self.env['PIXI_NO_INSTALL'] = 'yes'
+        self.env['PIXI_LOCKED'] = 'TRUE'
+        self.call('run', 'echo')
+        self.assertIn('--no-install', self.calls()[-1])
+        self.assertNotIn('--frozen', self.calls()[-1])
+
+    def test_activated_environment_name_does_not_select_environment(self):
+        self.env['PIXI_ENVIRONMENT_NAME'] = 'dev'
+        self.call('exclude', '--all')
+        self.assertEqual(json.loads(self.call('show', '-e', 'dev', '--json').stdout), ['gui'])
 
 if __name__ == '__main__':
     unittest.main()

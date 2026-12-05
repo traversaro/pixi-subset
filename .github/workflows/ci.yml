@@ -2,6 +2,11 @@ name: CI
 on: [push, pull_request]
 permissions:
   contents: read
+# A pull request from a branch of this repository also triggers a push run;
+# keep only the newest run per branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
@@ -29,4 +34,18 @@ jobs:
       - run: pixi run --frozen test-scripts
       - run: pixi run --frozen smoke
       - run: pixi run --frozen audit-options
+      - run: pixi run --frozen probe-pixi
+  # Reports whether newer Pixi releases still show the documented gaps. It never
+  # blocks CI: probe-pixi records observations, not required bugs.
+  latest-pixi-probe:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.11.2
+        with:
+          pixi-version: latest
+          activate-environment: true
+          locked: true
+          cache: true
       - run: pixi run --frozen probe-pixi

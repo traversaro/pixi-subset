@@ -136,7 +136,12 @@ pub fn inventory(prefix: &Path) -> miette::Result<BTreeMap<String, PrefixRecord>
     Ok(result)
 }
 
-pub fn verify(graph: &Graph, required: &Selection, prefix: &Path) -> miette::Result<()> {
+pub fn verify(
+    graph: &Graph,
+    required: &Selection,
+    prefix: &Path,
+    environment: &str,
+) -> miette::Result<()> {
     let actual = inventory(prefix)?;
     let distributions = crate::distributions::inventory(prefix, &actual)?;
     let mut wrong = Vec::new();
@@ -181,7 +186,7 @@ pub fn verify(graph: &Graph, required: &Selection, prefix: &Path) -> miette::Res
     }
     if !wrong.is_empty() {
         miette::bail!(
-            "`pixi install --only` returned success, but the prefix does not contain the requested locked packages: {}. This reproduces the selective-install revalidation limitation observed in Pixi 0.86. The command/shell was not started; no lockfile or prefix-metadata workaround was applied. See docs/pixi-cli-gaps.md",
+            "`pixi install --only` returned success, but the prefix does not contain the requested locked packages: {}. Pixi 0.86 can skip packages added to an already installed selection. The command/shell was not started. To recover, run `pixi clean -e {environment}` and then `pixi subset install -e {environment}`. See docs/pixi-cli-gaps.md",
             wrong.join(", ")
         );
     }

@@ -27,6 +27,9 @@ with workspace() as graph:
     call('exclude', '--all')
     call('include', 'planner')
     assert installed(graph.root) == []
+    # list shows the selection and its dependencies before anything is installed.
+    assert {p['name'] for p in json.loads(call('list', '--json').stdout)} == {'math', 'planner'}
+    assert [p['name'] for p in json.loads(call('list', '--json', '--explicit').stdout)] == ['planner']
     call('install', '--definitely-not-a-pixi-option', expected=2)
     call('run', '--definitely-not-a-pixi-option', 'echo', 'unused', expected=2)
     assert installed(graph.root) == [], 'invalid native arguments installed packages'
@@ -92,7 +95,8 @@ with workspace() as graph:
         blocked = call('install', expected=1)
         assert 'absent from the lock' in blocked.stderr
         assert installed(graph.root) == before
-    assert 'outsider' in {p['name'] for p in json.loads(call('list', '--json').stdout)}
+    # Inventory outside the selected closure is not listed.
+    assert {p['name'] for p in json.loads(call('list', '--json').stdout)} == {'math', 'planner'}
 
 with workspace() as graph:
     # Prefix inspection must not import Python modules or execute .pth files.
@@ -101,12 +105,20 @@ with workspace() as graph:
     dist.mkdir(parents=True)
     (dist / 'METADATA').write_text('Name: Extra_Pkg\nVersion: 1.0\n')
     (site / 'poison.pth').write_text('raise RuntimeError("never execute")')
-    listed = json.loads(call('list', '--json').stdout)
-    assert listed[0]['name'] == 'extra-pkg' and listed[0]['kind'] == 'pypi'
+    listed = {p['name'] for p in json.loads(call('list', '--json').stdout)}
+    assert 'extra-pkg' not in listed and 'planner' in listed
     call('exclude', '--all'); call('include', 'planner')
     blocked = call('install', expected=1)
     assert 'Python distributions absent from' in blocked.stderr
     assert (dist / 'METADATA').is_file()
+
+with workspace() as graph:
+    # Real Pixi must accept workspace defaults in the manifest's [tool] table.
+    graph.manifest.write_text(graph.manifest.read_text() + '\n[tool.pixi-subset]\ndefault = ["planner"]\n')
+    graph.before = (graph.manifest.read_bytes(), graph.lockfile.read_bytes())
+    assert json.loads(call('show', '--json').stdout) == ['planner']
+    call('install')
+    assert installed(graph.root) == ['math', 'planner']
 
 with workspace() as graph:
     source_graph(graph)

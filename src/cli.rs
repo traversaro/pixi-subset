@@ -258,22 +258,17 @@ impl NativeHelp {
             });
             result.args.push(arg.clone());
             if let Some(spec) = spec {
-                let value = if let Some(value) = inline.or(attached) {
-                    // Preserve native arguments byte-for-byte; routing paths may
-                    // be non-Unicode, so take their value from the original OS string.
-                    if inline.is_some() {
-                        arg.as_encoded_bytes()
-                            .iter()
-                            .position(|b| *b == b'=')
-                            .map(|p| {
-                                // Reconstruct via platform-safe prefix removal below.
-                                strip_prefix(arg, p + 1)
-                            })
-                            .unwrap()
-                    } else {
-                        let _ = value;
-                        strip_prefix(arg, 2)
-                    }
+                // Values come from the original OS string: routing paths may be
+                // non-Unicode, and native arguments are preserved byte-for-byte.
+                let value = if inline.is_some() {
+                    let separator = arg
+                        .as_encoded_bytes()
+                        .iter()
+                        .position(|b| *b == b'=')
+                        .expect("an inline value follows '='");
+                    strip_prefix(arg, separator + 1)
+                } else if attached.is_some() {
+                    strip_prefix(arg, 2)
                 } else if spec.value {
                     index += 1;
                     if let Some(value) = arguments.get(index) {

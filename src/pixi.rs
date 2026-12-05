@@ -139,10 +139,15 @@ impl Workspace {
         serde_json::from_slice(&capture(child(pixi, "info", &args))?)
             .into_diagnostic().wrap_err("reading `pixi info --json`; workspace metadata must include environment dependencies")
     }
-    pub fn root(&self) -> miette::Result<&Path> {
+    pub fn manifest_path(&self) -> miette::Result<&Path> {
         self.project_info
             .as_ref()
-            .and_then(|p| p.manifest_path.parent())
+            .map(|p| p.manifest_path.as_path())
+            .ok_or_else(|| miette::miette!("Pixi did not discover a workspace"))
+    }
+    pub fn root(&self) -> miette::Result<&Path> {
+        self.manifest_path()?
+            .parent()
             .ok_or_else(|| miette::miette!("Pixi did not discover a workspace"))
     }
     pub fn environment(&self, name: &str) -> miette::Result<&EnvironmentInfo> {

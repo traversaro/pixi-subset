@@ -78,6 +78,61 @@ impl State {
     }
 }
 
+/// Workspace defaults from the manifest's `[tool.pixi-subset]` table, which maps
+/// each environment name to its default package list.
+pub fn workspace_defaults(manifest: &Path) -> miette::Result<State> {
+    let legacy = manifest.with_file_name("pixi-subset.toml");
+    if legacy.exists() {
+        miette::bail!(
+            "{} is no longer read; move its package lists to a [tool.pixi-subset] table in {}",
+            legacy.display(),
+            manifest.display()
+        );
+    }
+    let text = fs::read_to_string(manifest)
+        .into_diagnostic()
+        .wrap_err_with(|| format!("reading {}", manifest.display()))?;
+    parse_defaults(&text)
+        .wrap_err_with(|| format!("reading [tool.pixi-subset] in {}", manifest.display()))
+}
+
+fn parse_defaults(text: &str) -> miette::Result<State> {
+    let document: toml::Table = match toml::from_str(text) {
+        Ok(document) => document,
+        // Pixi accepts TOML 1.1 manifests, which this parser may reject. Only
+        // fail when the manifest could contain subset defaults.
+        Err(_) if !text.contains("pixi-subset") => return Ok(State::default()),
+        Err(error) => return Err(error).into_diagnostic(),
+    };
+    let mut state = State::default();
+    let Some(table) = document
+        .get("tool")
+        .and_then(|tool| tool.get("pixi-subset"))
+    else {
+        return Ok(state);
+    };
+    let table = table
+        .as_table()
+        .ok_or_else(|| miette::miette!("[tool.pixi-subset] must be a table"))?;
+    for (environment, packages) in table {
+        let packages = packages
+            .as_array()
+            .ok_or_else(|| miette::miette!("{environment} must be a list of package names"))?
+            .iter()
+            .map(|package| {
+                package
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| miette::miette!("{environment} must be a list of package names"))
+            })
+            .collect::<miette::Result<Selection>>()?;
+        state
+            .environments
+            .insert(environment.clone(), Environment { packages });
+    }
+    Ok(state)
+}
+
 pub fn validate(selection: &Selection, declared: &Selection) -> miette::Result<()> {
     let missing: Vec<_> = selection.difference(declared).cloned().collect();
     if !missing.is_empty() {
@@ -154,6 +209,44 @@ mod tests {
             assert!(State::load(&path).is_err());
         }
     }
+    #[test]
+    fn defaults_come_from_the_manifest_tool_table() {
+        let state = parse_defaults(
+            "[workspace]\nname = \"x\"\n[tool.pixi-subset]\ndefault = [\"planner\"]\ndev = []\n",
+        )
+        .unwrap();
+        assert_eq!(
+            state.selection("default", &Selection::new()),
+            names(&["planner"])
+        );
+        assert!(state.selection("dev", &names(&["gui"])).is_empty());
+        assert_eq!(state.selection("other", &names(&["gui"])), names(&["gui"]));
+        assert!(
+            parse_defaults("[workspace]\n")
+                .unwrap()
+                .environments
+                .is_empty()
+        );
+        assert!(parse_defaults("not toml").unwrap().environments.is_empty());
+        assert!(parse_defaults("[tool.pixi-subset]\ndefault = \"planner\"\n").is_err());
+        assert!(parse_defaults("[tool.pixi-subset]\ndefault = [1]\n").is_err());
+    }
+
+    #[test]
+    fn legacy_defaults_file_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("pixi.toml");
+        fs::write(&manifest, "[workspace]\n").unwrap();
+        assert!(
+            workspace_defaults(&manifest)
+                .unwrap()
+                .environments
+                .is_empty()
+        );
+        fs::write(dir.path().join("pixi-subset.toml"), "version = 1\n").unwrap();
+        assert!(workspace_defaults(&manifest).is_err());
+    }
+
     #[test]
     fn snapshot_does_not_follow_new_declarations_and_names_are_canonicalized() {
         let snapshot = names(&["planner"]);

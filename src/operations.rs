@@ -16,19 +16,52 @@ use std::{
     path::PathBuf,
 };
 
+/// Options the wrapper sets itself on the native install call.
+const ROUTING: &[&str] = &[
+    "environment",
+    "all",
+    "manifest-path",
+    "workspace",
+    "only",
+    "no-prune",
+    "prune",
+];
+
+/// Installed inventory outside the requested closure that must stay unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Retained {
+    Conda(String),
+    Pypi(String),
+}
+
+impl std::fmt::Display for Retained {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conda(name) => write!(f, "conda:{name}"),
+            Self::Pypi(name) => write!(f, "pypi:{name}"),
+        }
+    }
+}
+
 pub struct Plan {
     pub name: String,
     pub prefix: PathBuf,
     pub graph: Graph,
     pub roots: Selection,
     pub required: Selection,
-    pub retained: BTreeMap<String, (String, String)>,
+    /// Version and build (empty for PyPI) recorded before installation.
+    pub retained: BTreeMap<Retained, (String, String)>,
 }
 
 pub fn environment_name(scan: &Scan) -> String {
     scan.value("environment")
-        .or_else(|| std::env::var("PIXI_ENVIRONMENT_NAME").ok())
         .unwrap_or_else(|| "default".into())
+}
+
+fn fresh_prefix_hint(environment: &str) -> String {
+    format!(
+        "To start from a fresh prefix containing only your selection, run `pixi clean -e {environment}` and then `pixi subset install -e {environment}`"
+    )
 }
 
 pub fn selected(
@@ -172,7 +205,7 @@ fn make_plan(
                 if !required.contains(name) {
                     let record = &record.repodata_record.package_record;
                     retained.insert(
-                        format!("conda:{name}"),
+                        Retained::Conda(name.clone()),
                         (record.version.to_string(), record.build.to_string()),
                     );
                 }
@@ -182,7 +215,7 @@ fn make_plan(
                 .filter(|p| !p.conda_owned && !required.contains(&p.name))
             {
                 retained.insert(
-                    format!("pypi:{}", distribution.name),
+                    Retained::Pypi(distribution.name.clone()),
                     (distribution.version.clone(), String::new()),
                 );
             }
@@ -194,8 +227,9 @@ fn make_plan(
             .collect();
         if !scan.prune && !foreign.is_empty() && !install_help.supports("no-prune") {
             miette::bail!(
-                "independently installed Python distributions absent from the lock could be removed: {}; native --no-prune is unavailable. The prefix was not changed",
-                foreign.join(", ")
+                "independently installed Python distributions absent from the lock could be removed: {}; native --no-prune is unavailable. The prefix was not changed. {}",
+                foreign.join(", "),
+                fresh_prefix_hint(name)
             );
         }
         let unknown: Vec<_> = installed
@@ -205,8 +239,9 @@ fn make_plan(
             .collect();
         if !scan.prune && !unknown.is_empty() && !install_help.supports("no-prune") {
             miette::bail!(
-                "refusing `pixi install --only`: installed packages absent from the lock could be removed: {}. Native --no-prune is unavailable. The prefix was not changed",
-                unknown.join(", ")
+                "refusing `pixi install --only`: installed packages absent from the lock could be removed: {}. Native --no-prune is unavailable. The prefix was not changed. {}",
+                unknown.join(", "),
+                fresh_prefix_hint(name)
             );
         }
     }
@@ -255,13 +290,7 @@ pub fn validate_locked(
         );
         args.extend([
             "--manifest-path".into(),
-            workspace
-                .project_info
-                .as_ref()
-                .unwrap()
-                .manifest_path
-                .as_os_str()
-                .to_os_string(),
+            workspace.manifest_path()?.as_os_str().to_os_string(),
             "--environment".into(),
             name.into(),
             "--locked".into(),
@@ -276,6 +305,7 @@ pub fn validate_locked(
 pub fn materialize(
     invocation: &Invocation,
     scan: &Scan,
+    native: &NativeHelp,
     workspace: &Workspace,
     state: &State,
     defaults: &State,
@@ -306,7 +336,13 @@ pub fn materialize(
             pixi::exit_status(output.status);
         }
     }
-    let install_help = pixi::help(&invocation.pixi, "install")?;
+    let fetched;
+    let install_help = if invocation.verb == "install" {
+        native
+    } else {
+        fetched = pixi::help(&invocation.pixi, "install")?;
+        &fetched
+    };
     if !install_help.supports("only") {
         miette::bail!("installed Pixi lacks install --only");
     }
@@ -340,109 +376,23 @@ pub fn materialize(
                 defaults,
                 name,
                 scan,
-                &install_help,
+                install_help,
                 &invocation.pixi,
             )
         })
         .collect::<miette::Result<_>>()?;
     for plan in &plans {
         if plan.roots.is_empty() {
-            if scan.prune {
-                miette::bail!(
-                    "native --only cannot express an empty pruned selection; an upstream empty-roots control is needed"
-                );
-            }
+            // make_plan already rejected empty pruning; an empty additive
+            // selection makes no install call.
             validate_locked(invocation, scan, workspace, &plan.name)?;
         } else {
-            let native_args = if invocation.verb == "install" {
-                scan.without(&[
-                    "environment",
-                    "all",
-                    "manifest-path",
-                    "workspace",
-                    "only",
-                    "no-prune",
-                    "prune",
-                ])
+            install(invocation, scan, install_help, workspace, plan)?;
+            locked::verify(&plan.graph, &plan.required, &plan.prefix, &plan.name)?;
+            if scan.prune {
+                check_pruned(plan)?;
             } else {
-                scan.project(
-                    &install_help,
-                    &[
-                        "environment",
-                        "all",
-                        "manifest-path",
-                        "workspace",
-                        "only",
-                        "no-prune",
-                        "prune",
-                    ],
-                )
-            };
-            let mut args = Vec::new();
-            lock_policy(scan, &mut args);
-            args.extend([
-                "--manifest-path".into(),
-                workspace
-                    .project_info
-                    .as_ref()
-                    .unwrap()
-                    .manifest_path
-                    .as_os_str()
-                    .to_os_string(),
-                "--environment".into(),
-                plan.name.clone().into(),
-            ]);
-            for root in &plan.roots {
-                args.extend(["--only".into(), root.into()]);
-            }
-            if scan.prune {
-                args.push("--prune".into());
-            } else if install_help.supports("no-prune") {
-                args.push("--no-prune".into());
-            }
-            args.extend(native_args);
-            pixi::run(pixi::child(&invocation.pixi, "install", &args))?;
-            locked::verify(&plan.graph, &plan.required, &plan.prefix)?;
-            if !scan.prune {
-                let installed = locked::inventory(&plan.prefix)?;
-                let distributions = crate::distributions::inventory(&plan.prefix, &installed)?;
-                for (key, (version, build)) in &plan.retained {
-                    let unchanged = if let Some(name) = key.strip_prefix("conda:") {
-                        installed.get(name).is_some_and(|p| {
-                            p.repodata_record.package_record.version.to_string() == *version
-                                && p.repodata_record.package_record.build.as_str() == build.as_str()
-                        })
-                    } else {
-                        distributions
-                            .get(key.strip_prefix("pypi:").unwrap())
-                            .is_some_and(|p| p.version == *version)
-                    };
-                    if !unchanged {
-                        miette::bail!(
-                            "native selective installation unexpectedly changed retained package {key}; the command/shell was not started"
-                        );
-                    }
-                }
-            }
-            if scan.prune {
-                let installed = locked::inventory(&plan.prefix)?;
-                let mut extra: Vec<_> = installed
-                    .keys()
-                    .filter(|n| !plan.required.contains(*n))
-                    .map(|n| format!("conda:{n}"))
-                    .collect();
-                extra.extend(
-                    crate::distributions::inventory(&plan.prefix, &installed)?
-                        .into_values()
-                        .filter(|p| !p.conda_owned && !plan.required.contains(&p.name))
-                        .map(|p| format!("pypi:{}", p.name)),
-                );
-                if !extra.is_empty() {
-                    miette::bail!(
-                        "native --prune did not prune the requested subset: {}",
-                        extra.join(", ")
-                    );
-                }
+                check_retained(plan)?;
             }
         }
     }
@@ -457,6 +407,85 @@ pub fn materialize(
     }
     args.extend(scan.args.iter().cloned());
     pixi::run(pixi::child(&invocation.pixi, &invocation.verb, &args))
+}
+
+/// Delegate one environment's selective installation to native Pixi.
+fn install(
+    invocation: &Invocation,
+    scan: &Scan,
+    install_help: &NativeHelp,
+    workspace: &Workspace,
+    plan: &Plan,
+) -> miette::Result<()> {
+    let native_args = if invocation.verb == "install" {
+        scan.without(ROUTING)
+    } else {
+        scan.project(install_help, ROUTING)
+    };
+    let mut args = Vec::new();
+    lock_policy(scan, &mut args);
+    args.extend([
+        "--manifest-path".into(),
+        workspace.manifest_path()?.as_os_str().to_os_string(),
+        "--environment".into(),
+        plan.name.clone().into(),
+    ]);
+    for root in &plan.roots {
+        args.extend(["--only".into(), root.into()]);
+    }
+    if scan.prune {
+        args.push("--prune".into());
+    } else if install_help.supports("no-prune") {
+        args.push("--no-prune".into());
+    }
+    args.extend(native_args);
+    pixi::run(pixi::child(&invocation.pixi, "install", &args))
+}
+
+/// Inventory outside the requested closure must be unchanged after installation.
+fn check_retained(plan: &Plan) -> miette::Result<()> {
+    let installed = locked::inventory(&plan.prefix)?;
+    let distributions = crate::distributions::inventory(&plan.prefix, &installed)?;
+    for (key, (version, build)) in &plan.retained {
+        let unchanged = match key {
+            Retained::Conda(name) => installed.get(name).is_some_and(|p| {
+                let record = &p.repodata_record.package_record;
+                record.version.to_string() == *version && record.build.as_str() == build.as_str()
+            }),
+            Retained::Pypi(name) => distributions
+                .get(name)
+                .is_some_and(|p| p.version == *version),
+        };
+        if !unchanged {
+            miette::bail!(
+                "native selective installation unexpectedly changed retained package {key}; the command/shell was not started"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Native pruning must leave only the requested closure.
+fn check_pruned(plan: &Plan) -> miette::Result<()> {
+    let installed = locked::inventory(&plan.prefix)?;
+    let mut extra: Vec<_> = installed
+        .keys()
+        .filter(|n| !plan.required.contains(*n))
+        .map(|n| Retained::Conda(n.clone()).to_string())
+        .collect();
+    extra.extend(
+        crate::distributions::inventory(&plan.prefix, &installed)?
+            .into_values()
+            .filter(|p| !p.conda_owned && !plan.required.contains(&p.name))
+            .map(|p| Retained::Pypi(p.name).to_string()),
+    );
+    if !extra.is_empty() {
+        miette::bail!(
+            "native --prune did not prune the requested subset: {}",
+            extra.join(", ")
+        );
+    }
+    Ok(())
 }
 
 fn task_environments(
@@ -504,13 +533,7 @@ fn task_environments(
     let mut command = pixi::child(&invocation.pixi, "task", &["list".into(), "--json".into()]);
     command.args([
         OsString::from("--manifest-path"),
-        workspace
-            .project_info
-            .as_ref()
-            .unwrap()
-            .manifest_path
-            .as_os_str()
-            .to_os_string(),
+        workspace.manifest_path()?.as_os_str().to_os_string(),
     ]);
     let exported: Vec<Value> =
         serde_json::from_slice(&pixi::capture(command)?).into_diagnostic()?;

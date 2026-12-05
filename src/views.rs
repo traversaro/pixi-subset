@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use crate::{
     cli::{Invocation, NativeHelp, Scan},
-    locked::{self, Graph},
+    locked::Graph,
     pixi::{self, Workspace},
     state::Selection,
 };
 use miette::IntoDiagnostic;
 use regex::Regex;
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, ffi::OsString};
+use serde_json::Value;
+use std::ffi::OsString;
 
 fn pattern(scan: &Scan) -> miette::Result<Option<Regex>> {
     if scan.positionals.len() > 1 {
@@ -36,21 +36,22 @@ fn cell(value: Option<&Value>) -> String {
     }
 }
 
+/// List the selected packages and their dependency closure from the lockfile,
+/// whether or not they are installed. Native `list --no-install` supplies the
+/// locked metadata; the selected closure decides which entries are shown.
 pub fn list(
     invocation: &Invocation,
     scan: &Scan,
     help: &NativeHelp,
     workspace: &Workspace,
     name: &str,
+    graph: &Graph,
+    roots: &Selection,
 ) -> miette::Result<()> {
-    let environment = workspace.environment(name)?;
-    let prefix = environment.prefix()?;
-    let inventory = locked::inventory(prefix)?;
-    let distributions = crate::distributions::inventory(prefix, &inventory)?;
     let pattern = pattern(scan)?;
-    let declared = environment.declared();
-    let mut metadata: BTreeMap<String, Value> = BTreeMap::new();
-    if !inventory.is_empty() && workspace.root()?.join("pixi.lock").exists() {
+    let closure = graph.closure(roots, &Selection::new(), &Selection::new())?;
+    let mut packages = Vec::new();
+    if !closure.is_empty() {
         let mut args = scan.project(
             help,
             &[
@@ -66,13 +67,7 @@ pub fn list(
         crate::operations::lock_policy(scan, &mut args);
         args.extend([
             "--manifest-path".into(),
-            workspace
-                .project_info
-                .as_ref()
-                .unwrap()
-                .manifest_path
-                .as_os_str()
-                .to_os_string(),
+            workspace.manifest_path()?.as_os_str().to_os_string(),
             "--environment".into(),
             name.into(),
             "--json".into(),
@@ -84,65 +79,30 @@ pub fn list(
             &args,
         ))?)
         .into_diagnostic()?;
-        metadata = values
-            .into_iter()
-            .filter_map(|value| Some((value["name"].as_str()?.to_string(), value)))
-            .collect();
-    }
-    let mut packages = Vec::new();
-    for (name, record) in inventory {
-        if pattern
-            .as_ref()
-            .is_some_and(|pattern| !pattern.is_match(&name))
-        {
-            continue;
+        for mut package in values {
+            let Some(package_name) = package["name"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            // Locked PyPI names are normalized; native display names may not be.
+            let key = if closure.contains(&package_name) {
+                package_name.clone()
+            } else {
+                crate::normalize_python_name(&package_name)
+            };
+            if !closure.contains(&key)
+                || pattern
+                    .as_ref()
+                    .is_some_and(|pattern| !pattern.is_match(&package_name))
+            {
+                continue;
+            }
+            let explicit = roots.contains(&key);
+            if scan.has("explicit") && !explicit {
+                continue;
+            }
+            package["is_explicit"] = explicit.into();
+            packages.push(package);
         }
-        if scan.has("explicit") && !declared.contains(&name) {
-            continue;
-        }
-        let mut package = metadata.remove(&name).unwrap_or_else(|| json!({}));
-        let actual = serde_json::to_value(&record.repodata_record).into_diagnostic()?;
-        for (key, value) in actual.as_object().unwrap() {
-            package[key] = value.clone();
-        }
-        package["name"] = name.clone().into();
-        package["version"] = record
-            .repodata_record
-            .package_record
-            .version
-            .to_string()
-            .into();
-        package["kind"] = "conda".into();
-        package["is_explicit"] = declared.contains(&name).into();
-        package["size_bytes"] = actual["size"].clone();
-        package["file_name"] = actual["fn"].clone();
-        package["source"] = actual["channel"].clone();
-        packages.push(package);
-    }
-    for distribution in distributions.into_values().filter(|p| !p.conda_owned) {
-        if pattern
-            .as_ref()
-            .is_some_and(|p| !p.is_match(&distribution.name))
-        {
-            continue;
-        }
-        if scan.has("explicit") && !declared.contains(&distribution.name) {
-            continue;
-        }
-        let mut package = metadata
-            .remove(&distribution.name)
-            .unwrap_or_else(|| json!({}));
-        if package["version"]
-            .as_str()
-            .is_some_and(|v| v != distribution.version)
-        {
-            package = json!({});
-        }
-        package["name"] = distribution.name.clone().into();
-        package["version"] = distribution.version.into();
-        package["kind"] = "pypi".into();
-        package["is_explicit"] = declared.contains(&distribution.name).into();
-        packages.push(package);
     }
     let sort = scan.value("sort-by").unwrap_or_else(|| "name".into());
     match sort.as_str() {
@@ -239,13 +199,7 @@ pub fn tree(
     crate::operations::lock_policy(scan, &mut args);
     args.extend([
         "--manifest-path".into(),
-        workspace
-            .project_info
-            .as_ref()
-            .unwrap()
-            .manifest_path
-            .as_os_str()
-            .to_os_string(),
+        workspace.manifest_path()?.as_os_str().to_os_string(),
         "--environment".into(),
         name.into(),
         "--json".into(),

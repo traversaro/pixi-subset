@@ -40,14 +40,13 @@ records remain untouched for native Pixi to consume. PyPI edges come from native
 marker/extras-aware tree JSON; a selected PyPI package also requires the locked
 Python interpreter and its Conda dependency closure.
 
-List reads actual PrefixRecords and Python dist-info/egg-info metadata, enriching
-it with native metadata where available. It includes inventory absent from the
-lock and overrides locked version/build data. Conda-owned distribution metadata
-is not duplicated. Text is tab-separated, not Pixi's aligned/colorized table.
-Python and .pth files are never executed for inventory discovery. Ambiguous names,
-duplicate metadata and legacy egg-link cases are rejected rather than guessed.
-Native field names are read from help; new display semantics may require renderer
-changes even though execution arguments are not restricted to a pinned schema.
+List shows the selected packages and their dependency closure, whether or not
+they are installed. Entries come from native `list --json --no-install`, i.e.
+locked metadata, filtered to the closure computed from the lock; `--explicit`
+keeps only selected packages. Inventory outside the selection is not listed.
+Text is tab-separated, not Pixi's aligned/colorized table. Native field names
+are read from help; new display semantics may require renderer changes even
+though execution arguments are not restricted to a pinned schema.
 
 Tree queries native JSON and restricts it to the saved closure, including inverted
 ancestors. JSON retains native node metadata. Explicit target defaults need an

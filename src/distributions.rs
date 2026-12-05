@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Generative Bionics S.R.L.
 // SPDX-License-Identifier: BSD-3-Clause
 //! Read installed Python metadata without executing Python, .pth or setup code.
-use miette::IntoDiagnostic;
+use miette::{Context, IntoDiagnostic};
 use rattler_conda_types::PrefixRecord;
 use serde::Serialize;
 use std::{
@@ -63,33 +63,14 @@ pub fn inventory(
             } else {
                 continue;
             };
-            let contents = std::fs::read_to_string(&metadata).into_diagnostic()?;
-            let mut fields = BTreeMap::<String, String>::new();
-            let mut previous = String::new();
-            for line in contents.lines().take_while(|line| !line.is_empty()) {
-                if line.starts_with([' ', '\t']) {
-                    if let Some(value) = fields.get_mut(&previous) {
-                        value.push_str(line.trim());
-                    }
-                } else if let Some((key, value)) = line.split_once(':') {
-                    previous = key.to_ascii_lowercase();
-                    if fields
-                        .insert(previous.clone(), value.trim().into())
-                        .is_some()
-                        && ["name", "version"].contains(&previous.as_str())
-                    {
-                        miette::bail!("ambiguous installed metadata in {}", metadata.display());
-                    }
-                }
-            }
-            let name = crate::normalize_python_name(
-                fields
-                    .get("name")
-                    .ok_or_else(|| miette::miette!("missing Name in {}", metadata.display()))?,
-            );
-            let version = fields
-                .remove("version")
-                .ok_or_else(|| miette::miette!("missing Version in {}", metadata.display()))?;
+            let contents = std::fs::read_to_string(&metadata)
+                .into_diagnostic()
+                .wrap_err_with(|| {
+                    format!("reading installed Python metadata {}", metadata.display())
+                })?;
+            let (name, version) = parse_metadata(&contents).wrap_err_with(|| {
+                format!("reading installed Python metadata {}", metadata.display())
+            })?;
             let conda_owned = owned.contains(metadata.strip_prefix(prefix).unwrap());
             if result
                 .insert(
@@ -109,4 +90,52 @@ pub fn inventory(
         }
     }
     Ok(result)
+}
+
+/// Read the normalized Name and the Version from core metadata headers.
+fn parse_metadata(contents: &str) -> miette::Result<(String, String)> {
+    let mut fields = BTreeMap::<String, String>::new();
+    let mut previous = String::new();
+    for line in contents.lines().take_while(|line| !line.is_empty()) {
+        if line.starts_with([' ', '\t']) {
+            if let Some(value) = fields.get_mut(&previous) {
+                value.push_str(line.trim());
+            }
+        } else if let Some((key, value)) = line.split_once(':') {
+            previous = key.to_ascii_lowercase();
+            if fields
+                .insert(previous.clone(), value.trim().into())
+                .is_some()
+                && ["name", "version"].contains(&previous.as_str())
+            {
+                miette::bail!("ambiguous Name or Version header");
+            }
+        }
+    }
+    let name = crate::normalize_python_name(
+        fields
+            .get("name")
+            .ok_or_else(|| miette::miette!("missing Name header"))?,
+    );
+    let version = fields
+        .remove("version")
+        .ok_or_else(|| miette::miette!("missing Version header"))?;
+    Ok((name, version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_metadata;
+
+    #[test]
+    fn metadata_headers() {
+        assert_eq!(
+            parse_metadata("Metadata-Version: 2.1\nName: Extra_Pkg\nVersion: 1.0\n\nName: body\n")
+                .unwrap(),
+            ("extra-pkg".to_string(), "1.0".to_string())
+        );
+        assert!(parse_metadata("Name: a\nName: b\nVersion: 1\n").is_err());
+        assert!(parse_metadata("Version: 1\n").is_err());
+        assert!(parse_metadata("Name: a\n").is_err());
+    }
 }

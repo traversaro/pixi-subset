@@ -6,7 +6,7 @@ Python distribution metadata is read without executing Python. Source and PyPI
 packages are not categorically rejected: native Pixi owns their builds and
 installation, while its public tree JSON supplies marker-aware PyPI edges.
 
-This path now supports fresh subsets, actual inventory listing, dependency trees,
+This path now supports fresh subsets, selection listing, dependency trees,
 empty additive selections and static cross-environment tasks on Pixi 0.86. It no
 longer requires the previously proposed --subset-file / list --installed options.
 The remaining gaps below are checked rather than emulated with private APIs.
@@ -76,10 +76,9 @@ An empty additive selection is safe without an installer call; empty pruning
 still needs upstream support.
 
 With only planner/math installed, list --json --no-install --frozen reports the
-full lock's graphics/gui/math/perception/planner. This is now handled locally:
-Rattler reads the actual prefix and the wrapper filters/enriches native metadata.
-A native installed-only list mode would still simplify the implementation, but
-is no longer required to make subset list work.
+full lock's graphics/gui/math/perception/planner. subset list intentionally
+shows the selected closure from the lock rather than the installed prefix, so it
+filters this native output by the selection and needs no installed-only mode.
 
 ## Source and Python verification
 

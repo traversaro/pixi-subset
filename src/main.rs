@@ -42,6 +42,10 @@ struct Management {
     config_file: Option<OsString>,
     #[arg(long, global = true)]
     no_config: bool,
+    /// Accepted for symmetry with wrapped commands; selection output is plain.
+    #[allow(dead_code)]
+    #[arg(long, global = true)]
+    color: Option<String>,
     #[command(subcommand)]
     command: SelectionCommand,
 }
@@ -114,11 +118,27 @@ fn main() -> miette::Result<()> {
     fs::create_dir_all(&directory).into_diagnostic()?;
     let guard = state_lock(&directory)?;
     let state = State::load(&directory.join("subset.toml"))?;
-    let defaults = State::load(&workspace.root()?.join("pixi-subset.toml"))?;
+    let defaults = state::workspace_defaults(workspace.manifest_path()?)?;
     drop(guard);
     if invocation.verb == "list" {
         operations::validate_locked(&invocation, &scan, &workspace, &name)?;
-        return views::list(&invocation, &scan, &native, &workspace, &name);
+        let (graph, roots) = operations::selected(
+            &workspace,
+            &state,
+            &defaults,
+            &name,
+            &scan,
+            &invocation.pixi,
+        )?;
+        return views::list(
+            &invocation,
+            &scan,
+            &native,
+            &workspace,
+            &name,
+            &graph,
+            &roots,
+        );
     }
     if invocation.verb == "tree" {
         operations::validate_locked(&invocation, &scan, &workspace, &name)?;
@@ -140,11 +160,20 @@ fn main() -> miette::Result<()> {
             &roots,
         );
     }
-    operations::materialize(&invocation, &scan, &workspace, &state, &defaults)
+    operations::materialize(&invocation, &scan, &native, &workspace, &state, &defaults)
 }
 
+/// Mirror clap's falsey parsing of boolean environment flags: any value other
+/// than an explicit false spelling enables the flag.
 fn env_flag(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| matches!(value.as_str(), "1" | "true"))
+    std::env::var(name).is_ok_and(|value| is_truthy(&value))
+}
+
+fn is_truthy(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "n" | "no" | "f" | "false" | "off"
+    )
 }
 
 fn state_lock(directory: &std::path::Path) -> miette::Result<std::fs::File> {
@@ -179,21 +208,16 @@ fn manage(invocation: cli::Invocation) -> miette::Result<()> {
         discovery.push("--no-config".into());
     }
     let workspace = pixi::Workspace::discover(&invocation.pixi, &discovery)?;
-    let name = parsed
-        .environment
-        .or_else(|| std::env::var("PIXI_ENVIRONMENT_NAME").ok())
-        .unwrap_or_else(|| "default".into());
+    let name = parsed.environment.unwrap_or_else(|| "default".into());
     let declared = workspace.environment(&name)?.declared();
     let directory = workspace.root()?.join(".pixi");
     fs::create_dir_all(&directory).into_diagnostic()?;
     let _guard = state_lock(&directory)?;
     let path = directory.join("subset.toml");
     let mut state = State::load(&path)?;
-    let defaults = State::load(&workspace.root()?.join("pixi-subset.toml"))?;
-    let mut selected = state::canonical(
-        &state.selection(&name, &defaults.selection(&name, &declared)),
-        &declared,
-    );
+    let defaults = state::workspace_defaults(workspace.manifest_path()?)?;
+    let default_selection = state::canonical(&defaults.selection(&name, &declared), &declared);
+    let mut selected = state::canonical(&state.selection(&name, &default_selection), &declared);
     match parsed.command {
         SelectionCommand::Show { json } => {
             if json {
@@ -202,9 +226,14 @@ fn manage(invocation: cli::Invocation) -> miette::Result<()> {
                     serde_json::to_string_pretty(&selected).into_diagnostic()?
                 );
             } else {
-                for package in selected {
+                for package in &selected {
                     println!("{package}");
                 }
+            }
+            if state.environments.contains_key(&name) && selected != default_selection {
+                eprintln!(
+                    "note: local selection for {name} differs from the workspace default; `pixi subset reset` restores it"
+                );
             }
             return Ok(());
         }
@@ -234,6 +263,10 @@ fn manage(invocation: cli::Invocation) -> miette::Result<()> {
                     &packages.packages.into_iter().collect::<Selection>(),
                     &declared,
                 );
+                let unknown: Vec<_> = requested.difference(&selected).cloned().collect();
+                if !unknown.is_empty() {
+                    eprintln!("warning: not selected, ignored: {}", unknown.join(", "));
+                }
                 selected.retain(|name| !requested.contains(name));
             }
             state
@@ -282,4 +315,17 @@ fn doctor(invocation: cli::Invocation) -> miette::Result<()> {
         miette::bail!("installed Pixi lacks install --only");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn environment_flags_follow_clap_falsey_parsing() {
+        for value in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(super::is_truthy(value), "{value}");
+        }
+        for value in ["", "0", "false", "False", "no", "off", "n", "f"] {
+            assert!(!super::is_truthy(value), "{value}");
+        }
+    }
 }
