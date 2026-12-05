@@ -113,7 +113,7 @@ fn main() -> miette::Result<()> {
         return pixi::run(pixi::child(&invocation.pixi, &invocation.verb, &forwarded));
     }
     let workspace = pixi::Workspace::discover(&invocation.pixi, &scan.discovery())?;
-    let name = operations::environment_name(&scan);
+    let name = operations::environment_name(&scan, &workspace, &invocation.verb)?;
     let directory = workspace.root()?.join(".pixi");
     fs::create_dir_all(&directory).into_diagnostic()?;
     let guard = state_lock(&directory)?;
@@ -163,17 +163,15 @@ fn main() -> miette::Result<()> {
     operations::materialize(&invocation, &scan, &native, &workspace, &state, &defaults)
 }
 
-/// Mirror clap's falsey parsing of boolean environment flags: any value other
-/// than an explicit false spelling enables the flag.
+/// Pixi binds PIXI_NO_INSTALL/PIXI_FROZEN/PIXI_LOCKED to clap SetTrue flags,
+/// whose default parser accepts exactly `true` or `false`; native Pixi rejects
+/// any other value itself.
 fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| is_truthy(&value))
 }
 
 fn is_truthy(value: &str) -> bool {
-    !matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "n" | "no" | "f" | "false" | "off"
-    )
+    value == "true"
 }
 
 fn state_lock(directory: &std::path::Path) -> miette::Result<std::fs::File> {
@@ -208,7 +206,14 @@ fn manage(invocation: cli::Invocation) -> miette::Result<()> {
         discovery.push("--no-config".into());
     }
     let workspace = pixi::Workspace::discover(&invocation.pixi, &discovery)?;
-    let name = parsed.environment.unwrap_or_else(|| "default".into());
+    // Selection commands follow native run/shell/list: inside an activated
+    // shell of this workspace they target its environment.
+    let name = match parsed.environment {
+        Some(name) => name,
+        None => {
+            operations::activated_environment(workspace.root()?).unwrap_or_else(|| "default".into())
+        }
+    };
     let declared = workspace.environment(&name)?.declared();
     let directory = workspace.root()?.join(".pixi");
     fs::create_dir_all(&directory).into_diagnostic()?;
@@ -320,11 +325,9 @@ fn doctor(invocation: cli::Invocation) -> miette::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn environment_flags_follow_clap_falsey_parsing() {
-        for value in ["1", "true", "TRUE", "yes", "on"] {
-            assert!(super::is_truthy(value), "{value}");
-        }
-        for value in ["", "0", "false", "False", "no", "off", "n", "f"] {
+    fn environment_flags_follow_clap_bool_parsing() {
+        assert!(super::is_truthy("true"));
+        for value in ["", "0", "1", "false", "TRUE", "yes"] {
             assert!(!super::is_truthy(value), "{value}");
         }
     }

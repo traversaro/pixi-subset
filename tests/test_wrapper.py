@@ -32,7 +32,8 @@ class WrapperTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         (self.root / 'pixi.toml').write_text('workspace marker')
         self.env = os.environ.copy()
-        for name in ('PIXI_ENVIRONMENT_NAME', 'PIXI_NO_INSTALL', 'PIXI_FROZEN', 'PIXI_LOCKED'):
+        for name in ('PIXI_ENVIRONMENT_NAME', 'PIXI_IN_SHELL', 'PIXI_WORKSPACE_ROOT', 'PIXI_PROJECT_ROOT',
+                     'PIXI_NO_INSTALL', 'PIXI_FROZEN', 'PIXI_LOCKED'):
             self.env.pop(name, None)
         self.env.update(FAKE_PIXI_PYTHON=sys.executable,
                         FAKE_PIXI_SCRIPT=str(ROOT / 'tests/fixtures/fake_pixi.py'),
@@ -167,18 +168,24 @@ class WrapperTests(unittest.TestCase):
         error = ''.join(self.call('show', expected=1).stderr.split()).replace('│', '')
         self.assertIn('[tool.pixi-subset]', error)
 
-    def test_environment_flags_accept_clap_true_spellings(self):
-        self.env['FAKE_PIXI_CAPABILITIES'] = '0'
-        self.env['PIXI_NO_INSTALL'] = 'yes'
-        self.env['PIXI_LOCKED'] = 'TRUE'
-        self.call('run', 'echo')
-        self.assertIn('--no-install', self.calls()[-1])
-        self.assertNotIn('--frozen', self.calls()[-1])
-
-    def test_activated_environment_name_does_not_select_environment(self):
+    def test_activated_environment_follows_native_rules(self):
+        def show_default():
+            return json.loads(self.call('show', '-e', 'default', '--json').stdout)
+        # Ignored outside an activated shell, and for another workspace.
         self.env['PIXI_ENVIRONMENT_NAME'] = 'dev'
         self.call('exclude', '--all')
-        self.assertEqual(json.loads(self.call('show', '-e', 'dev', '--json').stdout), ['gui', 'py-pkg'])
+        self.assertEqual(show_default(), [])
+        self.call('reset')
+        self.env['PIXI_IN_SHELL'] = '1'
+        self.env['PIXI_WORKSPACE_ROOT'] = str(self.root / 'elsewhere')
+        self.call('exclude', '--all')
+        self.assertEqual(show_default(), [])
+        self.call('reset')
+        # Inside a shell of this workspace it selects the activated environment.
+        self.env['PIXI_WORKSPACE_ROOT'] = str(self.root)
+        self.call('exclude', '--all')
+        self.assertEqual(show_default(), ['perception', 'planner', 'py-pkg'])
+        self.assertEqual(json.loads(self.call('show', '-e', 'dev', '--json').stdout), [])
 
 if __name__ == '__main__':
     unittest.main()

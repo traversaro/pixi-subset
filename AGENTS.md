@@ -59,9 +59,12 @@ behavior, limitations, architecture, maintenance) belongs here or in docs/.
   lists only the two, `install` also installs `math`. Excluding `planner` leaves
   `math` installed when `perception` still needs it.
 - Workspace/environment routing: `-m/--manifest-path`, `-w/--workspace`,
-  `-e/--environment`. Without `-e` the environment is `default`; the activation
-  variable PIXI_ENVIRONMENT_NAME is deliberately ignored so that running inside
-  `pixi shell -e dev` never silently edits or prepares another environment.
+  `-e/--environment`. Without `-e`, environment choice mirrors native Pixi
+  (`EnvironmentName::from_arg_or_env_var`): PIXI_ENVIRONMENT_NAME is used only
+  when PIXI_IN_SHELL is set and PIXI_WORKSPACE_ROOT (else PIXI_PROJECT_ROOT), if
+  set, is this workspace's root; otherwise `default`. Native `install` without
+  `-e` always uses `default` and ignores the activated environment. Selection
+  commands follow the run/shell rule.
 - `--pixi PATH` (before the subcommand) or PIXI_SUBSET_PIXI chooses the native
   executable. Native options go after the wrapped subcommand. Native help comes
   from the installed executable. Arguments after a run command are preserved,
@@ -72,8 +75,11 @@ behavior, limitations, architecture, maintenance) belongs here or in docs/.
   materialization. `--prune` conflicts with non-installing calls. Scripts
   (`--script`) are forwarded unchanged. Frozen is the default lock policy;
   explicit `--locked` / PIXI_LOCKED remain native.
-- Boolean environment flags (PIXI_NO_INSTALL, PIXI_FROZEN, PIXI_LOCKED) follow
-  clap's falsey parsing: anything except empty/0/n/no/f/false/off enables them.
+- Boolean environment flags (PIXI_NO_INSTALL, PIXI_FROZEN, PIXI_LOCKED) are clap
+  SetTrue flags without a custom parser in Pixi, so clap 4.6 accepts exactly
+  `true` or `false` and native Pixi rejects other values. The wrapper treats only
+  `true` as set. `--locked` with `--frozen` (flag or variable) is not an error
+  natively: locked wins, so the wrapper forwards both.
 - `list` and `tree` never install, matching native Pixi. Checked in the Pixi
   v0.86.0 source: crates/pixi_cli/src/tree.rs and
   crates/pixi_api/src/workspace/list/mod.rs only call
@@ -137,6 +143,29 @@ pixi subset tree --invert --json math
   docs/pixi-cli-gaps.md and docs/cli-compatibility.md for exact observations and
   verification limits. Candidate follow-up: probe whether `pixi reinstall` is a
   reliable recovery for the changed-`--only` bug.
+
+### Native behavior checked against Pixi v0.86.0 source
+
+Re-check these against Pixi's source, not its docs, when changing behavior or
+the Pixi baseline.
+
+- `install` (pixi_cli/src/install.rs, pixi_core lock_file/install_subset.rs):
+  `--only` targets are BFS roots; `--skip` passes through, `--skip-with-deps`
+  stops traversal (same as `locked::Graph::closure`). Native PyPI edges use all
+  `requires_dist` names without marker evaluation, so native may install a
+  superset of the wrapper's marker-aware closure (verification still holds).
+  When PyPI packages are selected, native adds conda `python` but not python's
+  dependencies, so the wrapper passes `python` as an extra `--only` root.
+- `run` (pixi_api workspace/run): bare `run` lists tasks without installing;
+  `--dry-run` never installs. Native installs lazily per executable task, skips
+  aliases and tasks whose cache allows skipping. The wrapper installs reached
+  environments up front (so verification precedes any task) but, like native,
+  not environments only reached through aliases. A task in `default` that is
+  defined differently in another runnable environment is ambiguous natively
+  (interactive choice); the wrapper fails asking for `--environment`.
+- `shell`/`shell-hook`: install via `get_update_lock_file_and_prefix` unless
+  `--no-install`/`--as-is` (`--as-is` = `--no-install --frozen`).
+- `list`/`tree`: never install (see the list bullet above).
 
 ## State and installation invariants
 

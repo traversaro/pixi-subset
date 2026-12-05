@@ -53,9 +53,32 @@ pub struct Plan {
     pub retained: BTreeMap<Retained, (String, String)>,
 }
 
-pub fn environment_name(scan: &Scan) -> String {
-    scan.value("environment")
-        .unwrap_or_else(|| "default".into())
+/// The environment activated by `pixi shell`/`pixi run` for this workspace, as
+/// native `EnvironmentName::from_arg_or_env_var` reads it: PIXI_ENVIRONMENT_NAME
+/// counts only when PIXI_IN_SHELL is set and PIXI_WORKSPACE_ROOT (else
+/// PIXI_PROJECT_ROOT), if set, names this workspace.
+pub fn activated_environment(root: &std::path::Path) -> Option<String> {
+    let pixi_root =
+        std::env::var_os("PIXI_WORKSPACE_ROOT").or_else(|| std::env::var_os("PIXI_PROJECT_ROOT"));
+    if pixi_root.is_some_and(|pixi_root| std::path::Path::new(&pixi_root) != root) {
+        return None;
+    }
+    std::env::var_os("PIXI_IN_SHELL")?;
+    std::env::var("PIXI_ENVIRONMENT_NAME").ok()
+}
+
+/// Pick the environment like the native verb: an explicit `-e`, else (except
+/// for `install`, which always defaults to `default`) the activated one.
+pub fn environment_name(scan: &Scan, workspace: &Workspace, verb: &str) -> miette::Result<String> {
+    if let Some(name) = scan.value("environment") {
+        return Ok(name);
+    }
+    if verb != "install"
+        && let Some(name) = activated_environment(workspace.root()?)
+    {
+        return Ok(name);
+    }
+    Ok("default".into())
 }
 
 fn fresh_prefix_hint(environment: &str) -> String {
@@ -175,6 +198,12 @@ fn make_plan(
         .map(|n| n.to_ascii_lowercase())
         .collect();
     let required = graph.closure(&roots, &skip, &hard_skip)?;
+    // Native `--only` adds `python` for PyPI packages but not python's own
+    // dependencies, which this closure (and verification) requires. Making it
+    // an explicit root lets native Pixi install that closure too.
+    if required.contains("python") && required.iter().any(|name| graph.is_pypi(name)) {
+        roots.insert("python".into());
+    }
     let prefix = workspace.environment(name)?.prefix()?.to_path_buf();
     if workspace
         .environment(name)?
@@ -313,9 +342,6 @@ pub fn materialize(
     if invocation.verb == "install" && scan.has("all") && scan.has("environment") {
         miette::bail!("--all conflicts with --environment");
     }
-    if scan.has("locked") && scan.has("frozen") {
-        miette::bail!("--locked conflicts with --frozen");
-    }
     if invocation.verb == "run" {
         let mut args = vec!["--dry-run".into(), "--no-install".into()];
         lock_policy(scan, &mut args);
@@ -351,7 +377,7 @@ pub fn materialize(
             "subset --prune requires a native install --prune option; Pixi 0.86 --only retains other locked packages and cannot perform exact pruning. No installation was attempted"
         );
     }
-    let mut name = environment_name(scan);
+    let mut name = environment_name(scan, workspace, &invocation.verb)?;
     let environments = if invocation.verb == "install" && scan.has("all") {
         workspace
             .environments_info
@@ -362,7 +388,9 @@ pub fn materialize(
     } else if invocation.verb == "install" && scan.has("environment") {
         scan.values("environment").into_iter().collect()
     } else if invocation.verb == "run" {
-        task_environments(invocation, scan, workspace, &mut name)?
+        let explicit =
+            scan.has("environment") || activated_environment(workspace.root()?).is_some();
+        task_environments(invocation, scan, workspace, &mut name, explicit)?
     } else {
         Selection::from([name.clone()])
     };
@@ -493,6 +521,7 @@ fn task_environments(
     scan: &Scan,
     workspace: &Workspace,
     name: &mut String,
+    explicit: bool,
 ) -> miette::Result<Selection> {
     let task = scan.positionals.first().unwrap().to_string_lossy();
     if scan.has("executable") {
@@ -503,7 +532,7 @@ fn task_environments(
         .tasks
         .iter()
         .any(|t| t == task.as_ref())
-        && !scan.has("environment")
+        && !explicit
     {
         let candidates: Vec<_> = workspace
             .environments_info
@@ -569,6 +598,28 @@ fn task_environments(
                 .map(|(task, value)| ((environment.to_string(), task), value)),
         );
     }
+    // Native Pixi asks which environment to use when the default environment's
+    // task is defined differently in another runnable environment.
+    if !explicit && let Some(chosen) = tasks.get(&(name.clone(), task.to_string())) {
+        let conflicting: Vec<_> = tasks
+            .iter()
+            .filter(|((environment, other), definition)| {
+                environment != name
+                    && other == task.as_ref()
+                    && *definition != chosen
+                    && workspace
+                        .environment(environment)
+                        .is_ok_and(|e| e.selected_platform.is_some())
+            })
+            .map(|((environment, _), _)| environment.clone())
+            .collect();
+        if !conflicting.is_empty() {
+            miette::bail!(
+                "task {task} is defined differently in {name} and {}; native Pixi would ask which to use. Specify --environment",
+                conflicting.join(", ")
+            );
+        }
+    }
     let mut environments = Selection::new();
     let mut pending = vec![(name.clone(), task.into_owned())];
     let mut seen = BTreeSet::new();
@@ -576,10 +627,21 @@ fn task_environments(
         if !seen.insert((environment.clone(), task.clone())) {
             continue;
         }
-        environments.insert(environment.clone());
         let definition = tasks
             .get(&(environment.clone(), task.clone()))
             .ok_or_else(|| miette::miette!("cannot plan native task {environment}:{task}"))?;
+        // Native Pixi never installs an environment for an alias (a task that
+        // only depends on other tasks); only executable tasks need a prefix.
+        let alias = definition["cmd"].is_null()
+            && definition["depends_on"]
+                .as_array()
+                .is_some_and(|dependencies| !dependencies.is_empty())
+            && ["cwd", "env", "inputs", "outputs"]
+                .iter()
+                .all(|key| definition[*key].is_null());
+        if !alias {
+            environments.insert(environment.clone());
+        }
         if definition["default_environment"]
             .as_str()
             .is_some_and(|value| value != environment)

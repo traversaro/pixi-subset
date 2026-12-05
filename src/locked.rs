@@ -108,6 +108,9 @@ impl Graph {
     pub fn names(&self) -> Selection {
         self.packages.keys().cloned().collect()
     }
+    pub fn is_pypi(&self, name: &str) -> bool {
+        matches!(self.packages.get(name), Some(LockedPackage::Pypi(_)))
+    }
     pub fn has_pypi(&self) -> bool {
         self.packages
             .values()
