@@ -102,13 +102,8 @@ fn main() -> miette::Result<()> {
         if !scan.has("as-is") && !scan.has("no-install") {
             forwarded.push("--no-install".into());
         }
-        if !scan.has("frozen")
-            && !scan.has("locked")
-            && !env_flag("PIXI_FROZEN")
-            && !env_flag("PIXI_LOCKED")
-        {
-            forwarded.push("--frozen".into());
-        }
+        // Lock usage stays native: an outdated lockfile is updated unless the
+        // user asked for --frozen/--locked/--as-is.
         forwarded.extend(scan.args);
         return pixi::run(pixi::child(&invocation.pixi, &invocation.verb, &forwarded));
     }
@@ -121,7 +116,7 @@ fn main() -> miette::Result<()> {
     let defaults = state::workspace_defaults(workspace.manifest_path()?)?;
     drop(guard);
     if invocation.verb == "list" {
-        operations::validate_locked(&invocation, &scan, &workspace, &name)?;
+        operations::sync_lock(&invocation, &scan, &workspace, &name)?;
         let (graph, roots) = operations::selected(
             &workspace,
             &state,
@@ -141,7 +136,7 @@ fn main() -> miette::Result<()> {
         );
     }
     if invocation.verb == "tree" {
-        operations::validate_locked(&invocation, &scan, &workspace, &name)?;
+        operations::sync_lock(&invocation, &scan, &workspace, &name)?;
         let (graph, roots) = operations::selected(
             &workspace,
             &state,

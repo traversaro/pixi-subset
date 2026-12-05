@@ -7,7 +7,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from conda_fixture import installed, workspace, source_graph, pypi_graph
+import os
+from conda_fixture import installed, workspace, solvable_workspace, source_graph, pypi_graph
 
 
 def executable(value):
@@ -17,10 +18,15 @@ def executable(value):
     return str(Path(found).resolve())
 
 binary, pixi = map(executable, sys.argv[1:3])
+# The hand-written fixture lockfiles reference archives outside any channel, so
+# native Pixi cannot re-solve them: run those scenarios frozen. The default
+# (lockfile-updating) path is covered by solvable_workspace below.
+FROZEN = {**os.environ, 'PIXI_FROZEN': 'true'}
+UNFROZEN = {k: v for k, v in os.environ.items() if k not in ('PIXI_FROZEN', 'PIXI_LOCKED')}
 
 with workspace() as graph:
     def call(*args, expected=0):
-        result = subprocess.run([binary, '--pixi', pixi, '-m', str(graph.manifest), *args], text=True, capture_output=True)
+        result = subprocess.run([binary, '--pixi', pixi, '-m', str(graph.manifest), *args], text=True, capture_output=True, env=FROZEN)
         assert result.returncode == expected, (args, result.stdout, result.stderr)
         assert (graph.manifest.read_bytes(), graph.lockfile.read_bytes()) == graph.before, 'workspace files changed'
         return result
@@ -45,7 +51,7 @@ with workspace() as graph:
     call('include', 'perception')
     # Native 0.86 can report success without installing an expanded selection.
     # A wrapper must either prove success or stop before running the user command.
-    result = subprocess.run([binary, '--pixi', pixi, '-m', str(graph.manifest), 'run', 'echo', 'SHOULD_ONLY_RUN_AFTER_VERIFICATION'], text=True, capture_output=True)
+    result = subprocess.run([binary, '--pixi', pixi, '-m', str(graph.manifest), 'run', 'echo', 'SHOULD_ONLY_RUN_AFTER_VERIFICATION'], text=True, capture_output=True, env=FROZEN)
     if 'perception' not in installed(graph.root):
         assert result.returncode != 0 and 'returned success' in result.stderr, result.stderr
         assert 'SHOULD_ONLY_RUN_AFTER_VERIFICATION' not in result.stdout
@@ -133,5 +139,27 @@ with workspace() as graph:
     tree = json.loads(call('tree', '--json').stdout)
     assert tree[0]['name'] == 'demo'
     assert {node['name'] for node in tree[0]['dependencies']} == {'active'}
+
+with solvable_workspace() as ws:
+    # Without --frozen, wrapped verbs update the lockfile like native Pixi.
+    def solve(*args):
+        return subprocess.run([binary, '--pixi', pixi, '-m', str(ws.manifest), *args],
+                              text=True, capture_output=True, env=UNFROZEN)
+    for args in (('exclude', '--all'), ('include', 'planner'), ('install',)):
+        result = solve(*args)
+        assert result.returncode == 0, (args, result.stdout, result.stderr)
+    assert ws.lockfile.is_file(), 'install did not create the lockfile'
+    assert installed(ws.root) == ['math', 'planner']
+    # A manifest change is re-solved, even beyond the selection.
+    ws.manifest.write_text(ws.manifest.read_text() + 'gui = "*"\n')
+    locked = solve('install', '--locked')
+    assert locked.returncode != 0, 'install --locked accepted an outdated lockfile'
+    assert 'gui' not in ws.lockfile.read_text()
+    assert solve('include', 'gui').returncode == 0
+    listed = solve('list', '--json', '--no-install')
+    assert listed.returncode == 0, listed.stderr
+    assert {p['name'] for p in json.loads(listed.stdout)} == {'planner', 'math', 'gui', 'graphics'}
+    assert 'gui' in ws.lockfile.read_text(), 'list did not update the lockfile'
+    assert installed(ws.root) == ['math', 'planner'], 'list --no-install changed the environment'
 
 print('Real Pixi --only installation, inventory/graph views and retention/cache guards passed')

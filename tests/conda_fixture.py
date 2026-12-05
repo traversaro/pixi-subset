@@ -105,3 +105,51 @@ def pypi_graph(graph):
         env['packages'][graph.platform].extend(refs)
     graph.lockfile.write_text(json.dumps(graph.lock))
     graph.before = (graph.manifest.read_bytes(), graph.lockfile.read_bytes())
+
+
+def host_platform():
+    return "win-64" if os.name == "nt" else ("osx-arm64" if sys.platform == "darwin" and os.uname().machine == "arm64" else "osx-64" if sys.platform == "darwin" else "linux-64")
+
+
+@contextmanager
+def solvable_workspace():
+    """A local channel with repodata and no lockfile, so native Pixi can solve."""
+    with tempfile.TemporaryDirectory(prefix="pixi-subset-solve-") as directory:
+        root = Path(directory)
+        channel = root / "channel"
+        platform = host_platform()
+        graph = {"planner": ["math"], "perception": ["math"], "math": [], "gui": ["graphics"], "graphics": []}
+        packages = {}
+        (channel / "noarch").mkdir(parents=True)
+        for name, deps in graph.items():
+            archive = channel / "noarch" / f"{name}-1.0-0.tar.bz2"
+            payload_path = f"share/subset-test/{name}.txt"
+            index = dict(name=name, version="1.0", build="0", build_number=0,
+                         subdir="noarch", noarch="generic", depends=deps)
+            files = {"info/index.json": json.dumps(index).encode(),
+                     "info/files": (payload_path + "\n").encode(),
+                     payload_path: name.encode()}
+            with tarfile.open(archive, "w:bz2") as package:
+                for path, data in files.items():
+                    entry = tarfile.TarInfo(path)
+                    entry.size = len(data)
+                    entry.mode = 0o644
+                    package.addfile(entry, io.BytesIO(data))
+            data = archive.read_bytes()
+            packages[archive.name] = dict(index, sha256=hashlib.sha256(data).hexdigest(),
+                                          md5=hashlib.md5(data).hexdigest(), size=len(data))
+        for subdir, entries in (("noarch", packages), (platform, {})):
+            (channel / subdir).mkdir(exist_ok=True)
+            (channel / subdir / "repodata.json").write_text(json.dumps(
+                {"info": {"subdir": subdir}, "packages": entries, "packages.conda": {}, "repodata_version": 1}))
+        manifest = root / "pixi.toml"
+        manifest.write_text(f'''[workspace]
+name = "subset-solve"
+channels = ["{channel.as_uri()}"]
+platforms = ["{platform}"]
+
+[dependencies]
+planner = "*"
+perception = "*"
+''')
+        yield SimpleNamespace(root=root, manifest=manifest, lockfile=root / "pixi.lock")

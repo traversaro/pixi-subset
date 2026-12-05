@@ -284,6 +284,9 @@ fn make_plan(
     })
 }
 
+/// Lock usage for the wrapper's own native calls, made after `sync_lock`:
+/// the user's explicit policy, else `--frozen` because the lockfile was just
+/// brought up to date and repeated checks would only cost time.
 pub fn lock_policy(scan: &Scan, args: &mut Vec<OsString>) {
     if !scan.has("locked")
         && !scan.has("frozen")
@@ -294,40 +297,52 @@ pub fn lock_policy(scan: &Scan, args: &mut Vec<OsString>) {
     }
 }
 
-pub fn validate_locked(
+/// Bring pixi.lock up to date before the wrapper reads it, exactly as the
+/// native verb would. Native install/run/shell/list/tree call
+/// `Workspace::update_lock_file`: an outdated lockfile is re-solved (which may
+/// change packages outside the subset), `--locked` fails instead, and
+/// `--frozen`/`--as-is` leave it untouched (`--locked` wins over `--frozen`).
+/// `pixi list --json` makes that same call; `pixi lock` would also upgrade the
+/// lockfile format, which the wrapped verbs do not.
+pub fn sync_lock(
     invocation: &Invocation,
     scan: &Scan,
     workspace: &Workspace,
     name: &str,
 ) -> miette::Result<()> {
-    if scan.has("locked") || crate::env_flag("PIXI_LOCKED") {
-        let list = pixi::help(&invocation.pixi, "list")?;
-        let mut args = scan.project(
-            &list,
-            &[
-                "environment",
-                "manifest-path",
-                "workspace",
-                "json",
-                "fields",
-                "explicit",
-                "sort-by",
-                "no-install",
-                "frozen",
-                "locked",
-            ],
-        );
-        args.extend([
-            "--manifest-path".into(),
-            workspace.manifest_path()?.as_os_str().to_os_string(),
-            "--environment".into(),
-            name.into(),
-            "--locked".into(),
-            "--no-install".into(),
-            "--json".into(),
-        ]);
-        pixi::capture(pixi::child(&invocation.pixi, "list", &args))?;
+    let locked = scan.has("locked") || crate::env_flag("PIXI_LOCKED");
+    let frozen = scan.has("frozen") || scan.has("as-is") || crate::env_flag("PIXI_FROZEN");
+    if frozen && !locked {
+        return Ok(());
     }
+    let list = pixi::help(&invocation.pixi, "list")?;
+    // Forward configuration, platform and --no-install as the native verb
+    // would see them; routing and output options are the wrapper's own.
+    let mut args = scan.project(
+        &list,
+        &[
+            "environment",
+            "manifest-path",
+            "workspace",
+            "json",
+            "fields",
+            "explicit",
+            "sort-by",
+            "frozen",
+            "locked",
+        ],
+    );
+    if scan.has("locked") {
+        args.push("--locked".into());
+    }
+    args.extend([
+        "--manifest-path".into(),
+        workspace.manifest_path()?.as_os_str().to_os_string(),
+        "--environment".into(),
+        name.into(),
+        "--json".into(),
+    ]);
+    pixi::capture(pixi::child(&invocation.pixi, "list", &args))?;
     Ok(())
 }
 
@@ -394,6 +409,16 @@ pub fn materialize(
     } else {
         Selection::from([name.clone()])
     };
+    // Update or check the lockfile as the native verb would, before planning.
+    let lock_environment = environments
+        .iter()
+        .find(|environment| {
+            workspace
+                .environment(environment)
+                .is_ok_and(|e| e.selected_platform.is_some())
+        })
+        .unwrap_or(&name);
+    sync_lock(invocation, scan, workspace, lock_environment)?;
     // Preflight every reached environment before modifying any prefix.
     let plans: Vec<_> = environments
         .iter()
@@ -410,11 +435,9 @@ pub fn materialize(
         })
         .collect::<miette::Result<_>>()?;
     for plan in &plans {
-        if plan.roots.is_empty() {
-            // make_plan already rejected empty pruning; an empty additive
-            // selection makes no install call.
-            validate_locked(invocation, scan, workspace, &plan.name)?;
-        } else {
+        // make_plan already rejected empty pruning; an empty additive
+        // selection makes no install call.
+        if !plan.roots.is_empty() {
             install(invocation, scan, install_help, workspace, plan)?;
             locked::verify(&plan.graph, &plan.required, &plan.prefix, &plan.name)?;
             if scan.prune {

@@ -73,8 +73,17 @@ behavior, limitations, architecture, maintenance) belongs here or in docs/.
   Repeated `-e` and install's `--all` use each environment's own selection.
 - `--no-install`, `--as-is`, `run --dry-run` and bare `run` bypass
   materialization. `--prune` conflicts with non-installing calls. Scripts
-  (`--script`) are forwarded unchanged. Frozen is the default lock policy;
-  explicit `--locked` / PIXI_LOCKED remain native.
+  (`--script`) are forwarded unchanged.
+- Lock usage matches the native verb: by default an outdated lockfile is
+  re-solved after a manifest change, even if that changes packages outside the
+  selection; `--locked`/PIXI_LOCKED fail on an outdated lockfile; `--frozen`,
+  PIXI_FROZEN and `--as-is` use it as is. Before reading pixi.lock the wrapper
+  runs `operations::sync_lock`, a native `pixi list --json` that makes the same
+  `update_lock_file` call as install/run/shell/list/tree (`pixi lock` would also
+  upgrade the lockfile format, which those verbs do not). The wrapper's own
+  later native calls then use `--frozen` (`lock_policy`) to avoid re-checks.
+  Non-installing run/shell/shell-hook calls are forwarded with native lock
+  usage untouched.
 - Boolean environment flags (PIXI_NO_INSTALL, PIXI_FROZEN, PIXI_LOCKED) are clap
   SetTrue flags without a custom parser in Pixi, so clap 4.6 accepts exactly
   `true` or `false` and native Pixi rejects other values. The wrapper treats only
@@ -86,9 +95,9 @@ behavior, limitations, architecture, maintenance) belongs here or in docs/.
   `Workspace::update_lock_file`, never a prefix-update routine. That returns
   early when the lock is up to date or the usage is frozen; `--no-install` only
   matters while re-solving PyPI dependencies, which may instantiate the conda
-  prefix. The wrapper passes `--frozen` by default (or the user's `--locked`),
-  so the native calls it makes do not modify the environment. Re-check the
-  source rather than the docs if native behavior changes.
+  prefix. Like native list/tree, the wrapper's lockfile update forwards the
+  user's `--no-install`. Re-check the source rather than the docs if native
+  behavior changes.
 - `list` shows the selected closure, not the prefix: entries come from native
   `list --json --no-install` (locked metadata) filtered to the closure, so it
   works before installation and never shows inventory outside the selection.
@@ -175,9 +184,10 @@ the Pixi baseline.
 - Missing override means defaults or declared roots from native info. Explicit []
   means empty. include --all is a snapshot. Removed roots remain visible and can
   be excluded/reset; never silently drop them.
-- Read the full immutable lock; never solve. Native install uses --frozen by
-  default or the explicit --locked/native policy settings. Temporary --only roots
-  must stay within the saved selection closure. Skip filters stay native.
+- Never solve in the wrapper. Native Pixi updates or checks the lockfile
+  (`sync_lock`) exactly as the wrapped verb would, then the wrapper reads the
+  full lock. Temporary --only roots must stay within the saved selection
+  closure. Skip filters stay native.
 - All operations use the ordinary prefix, including detached-prefix config.
   Empty additive selections make no install call. Do not treat omitted --only as
   empty: native omission installs everything.
@@ -221,7 +231,10 @@ Build-debug precedes Python integration tests. smoke.py uses real native Pixi
 and tiny offline archives for fresh selective installation, selection listing,
 retention, task environments, empty selections, manifest defaults and guards
 against the 0.86 cache bug. It also checks native source/PyPI graph JSON and
-marker filtering.
+marker filtering. Its hand-written fixture lockfiles cannot be re-solved, so
+those scenarios run with PIXI_FROZEN=true; solvable_workspace (a local channel
+with repodata.json and no lockfile) covers the default lockfile update, a
+manifest change and --locked.
 
 Mock tests cover raw forwarding, native failures and source/PyPI delegation.
 Metadata/postcondition fixtures are not claims of live backend builds or wheel

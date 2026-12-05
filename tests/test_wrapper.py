@@ -136,6 +136,33 @@ class WrapperTests(unittest.TestCase):
                 failure = self.call('install', expected=1)
                 self.assertIn('returned success', failure.stderr)
 
+    def test_lockfile_is_updated_natively_unless_frozen(self):
+        from conda_fixture import workspace
+        native = shutil.which('pixi') or str(ROOT / '.pixi/envs/default/bin/pixi')
+        with workspace() as graph:
+            metadata = subprocess.check_output([native, 'info', '--json', '-m', str(graph.manifest)], text=True)
+            (graph.root / 'metadata.json').write_text(metadata)
+            self.env['FAKE_PIXI_METADATA'] = str(graph.root / 'metadata.json')
+            self.env['FAKE_PIXI_INSTALL_EXIT'] = '7'
+            self.call('exclude', '--all'); self.call('include', 'planner')
+
+            def native_calls(*args):
+                before = len(self.calls())
+                self.call(*args, expected=7)
+                return [c for c in self.calls()[before:] if '--help' not in c and c[0] in ('list', 'install')]
+
+            # Default: a lock-updating native list precedes a frozen install.
+            sync, install = native_calls('install')
+            self.assertEqual(sync[0], 'list')
+            self.assertNotIn('--frozen', sync)
+            self.assertIn('--frozen', install)
+            # --frozen: no lockfile update at all.
+            self.assertEqual([c[0] for c in native_calls('install', '--frozen')], ['install'])
+            # --locked: the lockfile is checked natively and --locked forwarded.
+            sync, install = native_calls('install', '--locked')
+            self.assertIn('--locked', sync)
+            self.assertIn('--locked', install)
+
     def test_native_help_is_not_a_pinned_inventory(self):
         self.call('install', '--help')
         self.assertEqual(self.calls()[-1], ['install', '--help'])

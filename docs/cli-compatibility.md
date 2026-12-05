@@ -27,9 +27,10 @@ The state lock is released before child processes. Native stdout/stderr and
 failure status propagate; Unix signals use conventional 128+signal exit codes.
 
 No-install/as-is/dry-run and script modes retain their documented bypass behavior.
-Scripts own their environment and lock policy. Frozen is the default for workspace
-calls. Explicit locked/frozen flags and native lock-policy environment variables
-are respected. --locked checks the full workspace before use, not a narrowed lock.
+Scripts own their environment and lock policy. Workspace calls use native lock
+usage: an outdated lockfile is re-solved by native Pixi before planning (also
+beyond the selection), --locked fails instead, --frozen/--as-is use it as is.
+--locked checks the full workspace before use, not a narrowed lock.
 
 ## Read-only Rattler operations
 
