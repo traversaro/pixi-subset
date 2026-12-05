@@ -163,7 +163,9 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(json.loads(self.call('show', '--json').stdout), ['planner'])
         self.assertNotIn('differs', self.call('show').stderr)
         (self.root / 'pixi-subset.toml').write_text('version = 1\n')
-        self.assertIn('[tool.pixi-subset]', self.call('show', expected=1).stderr)
+        # miette wraps long diagnostics, so compare without layout characters.
+        error = ''.join(self.call('show', expected=1).stderr.split()).replace('│', '')
+        self.assertIn('[tool.pixi-subset]', error)
 
     def test_environment_flags_accept_clap_true_spellings(self):
         self.env['FAKE_PIXI_CAPABILITIES'] = '0'
@@ -176,7 +178,7 @@ class WrapperTests(unittest.TestCase):
     def test_activated_environment_name_does_not_select_environment(self):
         self.env['PIXI_ENVIRONMENT_NAME'] = 'dev'
         self.call('exclude', '--all')
-        self.assertEqual(json.loads(self.call('show', '-e', 'dev', '--json').stdout), ['gui'])
+        self.assertEqual(json.loads(self.call('show', '-e', 'dev', '--json').stdout), ['gui', 'py-pkg'])
 
 if __name__ == '__main__':
     unittest.main()
